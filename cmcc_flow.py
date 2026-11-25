@@ -266,6 +266,53 @@ def write_json(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=1))
 
 
+# Widget 的读法（flow.js）也必须跟着 Mac 端一起升级：以前只在 --install-launchd 时拷一次，
+# 之后改了 flow.js（比如为 iCloud 卡 0 字节加的轮转快照读法）永远到不了手机，Widget 就一直
+# 按旧读法啃固定名文件、读不到就吃几小时前的缓存。按源码 mtime 记账（记在 state 里，不看目标
+# 文件的 mtime——Scriptable 会改自己那份），另外手机上报告的版本还是旧的时再补拷一次。
+WIDGET_SCRIPT = Path(__file__).resolve().parent / "flow.js"
+
+
+def widget_version() -> str:
+    """flow.js 写进 Widget 日志的版本标记（如 v3），用来判断手机跑到哪一版。"""
+    try:
+        m = re.search(r"\$\{FAMILY\} (v\d+) ", WIDGET_SCRIPT.read_text())
+    except OSError:
+        return ""
+    return m.group(1) if m else ""
+
+
+def phone_script_version(tail: str) -> str:
+    """手机上最后一次刷新用的脚本版本；日志没同步过来就当未知。"""
+    try:
+        last = (ICLOUD / f"flow_widget_{tail}.log").read_text().strip().splitlines()[-1]
+    except (OSError, IndexError):
+        return ""
+    m = re.search(r" (v\d+) ", last)
+    return m.group(1) if m else ""
+
+
+def sync_widget_script(state: dict, tail: str = "") -> None:
+    """把 flow.js 同步进 iCloud，让手机的读法跟 Mac 端保持一致。"""
+    dst = ICLOUD / "flow.js"
+    try:
+        mtime = WIDGET_SCRIPT.stat().st_mtime
+    except OSError:
+        return
+    want = widget_version()
+    lagging = bool(tail and want and phone_script_version(tail) not in ("", want))
+    if state.get("widget_mtime") == mtime and not lagging:
+        return
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(WIDGET_SCRIPT, dst)
+    except OSError as e:
+        print(f"同步 flow.js 失败: {e}", file=sys.stderr)
+        return
+    state["widget_mtime"] = mtime
+    print(f"已同步 flow.js({want}) → {dst}")
+
+
 # Mac 侧 bird 每轮都上传成功（日志里 :00/:15/:30/:45 各一次），但手机上的 iCloud 本地
 # 副本会卡在 0 字节且 downloadFileFromiCloud 变成空操作，同一个文件名永远读不出新内容。
 # 每轮换一个新文件名，手机才会把它当新文件重新下载。旧固定名继续写，兼容手机上还没更新的 flow.js。
@@ -360,6 +407,8 @@ def run(config_path: str, dry: bool, force: bool) -> int:
     if blocked > now:
         print(f"风控静默中，跳过（至 {time.strftime('%m-%d %H:%M', time.localtime(blocked))}）")
         return 0
+    if not dry:
+        sync_widget_script(state, tail)
     try:
         snap = normalize(fetch(cs.load_profile(tail)))
         snap["phone_tail"] = tail
@@ -426,8 +475,7 @@ def install_launchd(config_path: str) -> int:
     target.write_text(PLIST.format(tail=tail, python=sys.executable, script=here / "cmcc_flow.py",
                                    config=Path(config_path).resolve(), cwd=here))
     if ICLOUD.exists():
-        shutil.copy2(here / "flow.js", ICLOUD / "flow.js")
-        print(f"已同步 flow.js → {ICLOUD / 'flow.js'}")
+        sync_widget_script({})
     else:
         print(f"找不到 {ICLOUD}：先在 iPhone 装 Scriptable 并打开一次，再重跑本命令", file=sys.stderr)
     subprocess.run(["launchctl", "unload", str(target)], check=False, capture_output=True)
@@ -437,7 +485,7 @@ def install_launchd(config_path: str) -> int:
 
 
 def self_test() -> int:
-    global _query, ICLOUD
+    global _query, ICLOUD, WIDGET_SCRIPT
     fixture = Path(__file__).resolve().parent / "fixtures/flow_sample.json"
     snap = normalize(json.loads(fixture.read_text()), now=time.mktime((2026, 11, 20, 22, 42, 0, 0, 0, -1)))
     assert snap["ok"] is True
@@ -530,6 +578,25 @@ def self_test() -> int:
             assert [p.name for p in ICLOUD.iterdir()] == ["flow_0000_200000.json"], "只清 24h 前的轮转快照"
         finally:
             ICLOUD = saved_icloud
+
+    # flow.js 必须跟着每轮跑一起同步：手机上跑旧版时（日志 v2）即使源码 mtime 没变也要补拷
+    saved_widget = WIDGET_SCRIPT
+    with tempfile.TemporaryDirectory() as d:
+        ICLOUD, WIDGET_SCRIPT = Path(d), Path(d) / "src_flow.js"
+        WIDGET_SCRIPT.write_text("const s = `${old}${stamp} ${FAMILY} v3 ${text}\\n`;\n")
+        try:
+            st = {}
+            sync_widget_script(st)
+            assert (ICLOUD / "flow.js").read_text() == WIDGET_SCRIPT.read_text(), "首轮必须同步 flow.js"
+            (ICLOUD / "flow.js").unlink()
+            sync_widget_script(st)
+            assert not (ICLOUD / "flow.js").exists(), "源码没变、手机版本未知时不该重复同步"
+            (ICLOUD / "flow_widget_9819.log").write_text("2026-11-25 08:44:29 medium v2 OK remain=1\n")
+            assert phone_script_version("9819") == "v2"
+            sync_widget_script(st, "9819")
+            assert (ICLOUD / "flow.js").exists(), "手机日志还是旧版本时必须补拷"
+        finally:
+            ICLOUD, WIDGET_SCRIPT = saved_icloud, saved_widget
 
     seq, calls = iter(["410000", "000000"]), []
     saved = (_query, cs.mint_cookie, cs.invalidate_minted, cs.note_session_ok)

@@ -279,7 +279,8 @@ python3 cmcc_flow.py --install-launchd   # 同步 flow.js + 加载 launchd：每
 装 Widget（一次性）：
 
 1. iPhone 装 [Scriptable](https://apps.apple.com/app/scriptable/id1405459188)（免费）并打开一次；
-2. `--install-launchd` 会顺带把 `flow.js` 拷进 Scriptable 的 iCloud 目录，之后改脚本重跑一次即可同步；
+2. `--install-launchd` 会顺带把 `flow.js` 拷进 Scriptable 的 iCloud 目录；之后每轮 `cmcc_flow.py` 都会检查并自动同步
+   `flow.js`（源码变了才拷，手机上报告的版本还是旧的会补拷一次）——改完 Widget 脚本不用再手动重跑命令；
 3. 长按桌面 → 加 Scriptable 小组件 → 选中号或小号 → 长按组件「编辑」→ Script 选 `flow.js`，Parameter 填手机尾号（如 `9819`）。
 
 配色跟随系统深浅模式（`Color.dynamic`），进度环按 `Device.isDarkMode` 取色。想让它「看起来透明、透出壁纸」：
@@ -308,6 +309,9 @@ tail -20 ~/Library/Mobile\ Documents/iCloud~dk~simonbs~Scriptable/Documents/flow
 （`flow_9819.cache.json`，头部的「x 分钟前」标黄），读成功后缓存自动刷新。新版脚本会依次尝试最新的
 时间戳快照，日志里的 `src=` 表示这次实际读的是哪个文件；`src=` 一直停在旧文件说明 iCloud 连目录
 元数据都没同步下来；
+日志里的 `v3` 是脚本版本标记：一直停在旧版本（比如 `v2`）说明手机跑的还是老 `flow.js`，
+新读法没生效——正常情况下 Mac 每轮会自动同步 `flow.js`，`cmcc_flow.py` 的输出里会有一行
+`已同步 flow.js(v3) → ...`；
 日志为空则说明 Widget 根本没刷新过（脚本没选对/被系统限流）。日志只保留最近约 12KB。
 
 接口与加密（2026-11-20 实测，与 [ha-china-mobile](https://github.com/margrop/ha-china-mobile) 的 `BIZ_KEYS` 一致）：
