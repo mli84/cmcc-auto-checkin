@@ -147,6 +147,12 @@ def _mb(value, unit) -> float:
         return 0.0
 
 
+# 限时类流量（日包/7天包/小时包/周包/闲时包）：移动按"流量等级"扣减，限时类整档高于
+# 常规通用包，等级内才比到期时间。实测 11-26→11-27：12-02 到期的 7天包吃掉 2063MB，
+# 12-01 到期的 3GB 月包增量 0——到期更晚却先扣，就是因为两者不同等级。
+_LIMITED = re.compile(r"日包|天包|小时|周包|闲时|快餐")
+
+
 def _deduct_expire(expire: str, now: float) -> str:
     """扣减顺序里的到期日。
 
@@ -219,8 +225,10 @@ def normalize(out: dict, now: float | None = None) -> dict:
         "packages": [
             {k: (round(p[k], 1) if k.endswith("_mb") else p[k]) for k in
              ("id", "name", "total_mb", "used_mb", "remain_mb", "expire")}
-            # 先到期先用 → 同到期先扣上月结转 → 先生效先用（移动公示的扣减顺序）
+            # 等级优先：限时类（日包/7天包）整档先扣 → 等级内先到期先用 → 同到期先扣上月结转
+            # → 再先生效先用。移动公示原文只保证"等级内先到期先用"，跨等级不看日期。
             for p in sorted(live, key=lambda p: (
+                _LIMITED.search(p["name"]) is None,
                 _deduct_expire(p["expire"], now),
                 0 if "结转" in p["name"] else 1,
                 p["valid"],
@@ -473,6 +481,17 @@ def self_test() -> int:
     order = [p["name"] for p in normalize(
         long_term, now=time.mktime((2026, 11, 20, 22, 42, 0, 0, 0, -1)))["packages"]]
     assert order == ["全家享99元套餐20GB流量(可共享)", "统一营销流量月包-3GB"], order
+
+    # 限时等级优先于到期时间：7天包 12-02 到期却排在 12-01 到期的 3GB 月包之前
+    # （11-26→11-27 实测：7天包吃掉 2063MB，月包增量 0，月包还剩 451MB）
+    limited = {"rspBody": {"newPlanRemainQryRes": {"planRemianFlowListRes": {"planRemianFlowRes": [
+        {"flowtype": 0, "planRemianFlowInfoRes": [
+            row("A", "统一营销流量月包-3GB", "2026-11-16 21:20:43", "2026-12-01 00:00:00"),
+            row("B", "5元5G7天包(20261125-20261202)", "2026-11-25 14:34:05", "2026-12-02 00:00:00"),
+        ]}]}}}}
+    order = [p["name"] for p in normalize(
+        limited, now=time.mktime((2026, 11, 27, 11, 14, 0, 0, 0, -1)))["packages"]]
+    assert order == ["5元5G7天包(20261125-20261202)", "统一营销流量月包-3GB"], order
 
     # 日包 planID 每次发奖都复用：同 planID、不同 validDate 必须是两行（曾经合并成 /400MB）
     def grant(valid, total, used):
