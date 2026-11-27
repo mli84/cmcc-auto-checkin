@@ -147,6 +147,33 @@ def _mb(value, unit) -> float:
         return 0.0
 
 
+# 限时类流量（日包/7天包/小时包/周包/闲时包）：移动按"流量等级"扣减，限时类整档高于
+# 常规通用包，等级内才比到期时间。实测 11-26→11-27：12-02 到期的 7天包吃掉 2063MB，
+# 12-01 到期的 3GB 月包增量 0——到期更晚却先扣，就是因为两者不同等级。
+_LIMITED = re.compile(r"日包|天包|小时|周包|闲时|快餐")
+
+
+def _deduct_expire(expire: str, now: float) -> str:
+    """扣减顺序里的到期日。
+
+    主资费套餐（"全家享99元套餐20GB流量"这类）的 expireDate 是**合同**到期，
+    接口给到几年后，可它每个月清零、按月续发。直接拿合同日期排序，会把这个
+    每月还在扣的主套餐永远压到「加购包」后面，与真实扣减相反（先套餐内流量、
+    再加购包）。跨一个账单周期以上的，一律按本月月末算，让月额度和月包同档。
+    """
+    if not expire:
+        return "9999"
+    try:
+        exp = time.mktime(time.strptime(expire, "%Y-%m-%d %H:%M:%S"))
+    except ValueError:
+        return expire
+    if exp - now <= 366 * 86400:
+        return expire
+    lt = time.localtime(now)
+    nxt = time.mktime((lt.tm_year + lt.tm_mon // 12, lt.tm_mon % 12 + 1, 1, 0, 0, 0, 0, 0, -1))
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(nxt - 1))
+
+
 def _entries(out: dict) -> list[dict]:
     """接口 → 原始套餐条目（未过滤）。定向流量（flowtype=1）不要。"""
     res = (out.get("rspBody") or {}).get("newPlanRemainQryRes") or {}
@@ -164,6 +191,7 @@ def _entries(out: dict) -> list[dict]:
                 "id": "|".join(x for x in (p.get("planID"), p.get("validDate")) if x)
                       or p.get("planName") or "",
                 "name": (p.get("planName") or "").strip(),
+                "valid": (p.get("validDate") or "").strip(),
                 "expire": (p.get("expireDate") or "").strip(),
                 # expireFlag=1 是服务端标的"已失效"，日包过期后也要按时间判
                 "expired": str(p.get("expireFlag")) == "1",
@@ -197,9 +225,15 @@ def normalize(out: dict, now: float | None = None) -> dict:
         "packages": [
             {k: (round(p[k], 1) if k.endswith("_mb") else p[k]) for k in
              ("id", "name", "total_mb", "used_mb", "remain_mb", "expire")}
-            # 按到期时间升序（快过期的在前，即扣减顺序），同到期剩余多的在前；
-            # 主套餐的 expireDate 是合同到期（如 2029 年），所以它排最后。
-            for p in sorted(live, key=lambda p: (p["expire"] or "9999", -p["remain_mb"]))
+            # 等级优先：限时类（日包/7天包）整档先扣 → 等级内先到期先用 → 同到期先扣上月结转
+            # → 再先生效先用。移动公示原文只保证"等级内先到期先用"，跨等级不看日期。
+            for p in sorted(live, key=lambda p: (
+                _LIMITED.search(p["name"]) is None,
+                _deduct_expire(p["expire"], now),
+                0 if "结转" in p["name"] else 1,
+                p["valid"],
+                -p["remain_mb"],
+            ))
         ],
         "expired_last": ({k: (round(last_gone[k], 1) if k.endswith("_mb") else last_gone[k]) for k in
                           ("id", "name", "total_mb", "used_mb", "remain_mb", "expire")} if last_gone else None),
@@ -466,23 +500,23 @@ def self_test() -> int:
     assert 3900 < snap["total"]["remain_mb"] < 4100, snap["total"]["remain_mb"]
     assert abs(snap["total"]["remain_mb"] - snap["total"]["server_remain_mb"]) < 10, "我方累加与接口聚合值不符"
     assert len(snap["packages"]) == 8, [p["name"] for p in snap["packages"]]   # 一轮发放一行
-    assert snap["packages"][0]["expire"] == "2026-11-21 08:06:42", "应按到期时间升序"
+    assert snap["packages"][0]["expire"] == "2026-11-21 08:06:42", "应按扣缴顺序"
     rollover = [p for p in snap["packages"] if p["id"].startswith("G245489C")]
     assert len(rollover) == 2 and sum(p["total_mb"] for p in rollover) == 22147, rollover
     assert all(p["expire"] for p in snap["packages"]), "每个包都必须有有效期"
     assert snap["expired_last"] and snap["expired_last"]["expire"].startswith("2026-11-20")
     assert all("云盘" not in p["name"] for p in snap["packages"]), "定向流量不该出现"
-    # 按到期时间升序：12-01 同到期按剩余量降序，主套餐合同到期 2029 排最后
+    # 扣缴顺序：主套餐的合同到期日折算成本月末，排在 12-01 到期的加购包之前
     assert [p["name"] for p in snap["packages"]][2:] == [
         "5元5G7天包(20261118-20261125)",
         "全家享99元套餐(2023版)20GB流量(可共享)（上月结转）",
-        "统一营销流量月包-3GB",
+        "全家享99元套餐(2023版)20GB流量(可共享)",
         "10086流量关怀享3GB1个月(线上)",
         "统一营销流量月包-1GB",
-        "全家享99元套餐(2023版)20GB流量(可共享)",
+        "统一营销流量月包-3GB",
     ], [p["name"] for p in snap["packages"]]
 
-    # 主套餐是月额度、合同却到 2029：按到期时间排，它必须排在 12-01 到期的加购包之后
+    # 主套餐是月额度、合同却到 2029：必须排在同月到期的加购包之前
     def row(pid, name, valid, expire):
         return {"planID": pid, "planName": name, "validDate": valid, "expireDate": expire,
                 "expireFlag": 0,
@@ -494,7 +528,18 @@ def self_test() -> int:
         ]}]}}}}
     order = [p["name"] for p in normalize(
         long_term, now=time.mktime((2026, 11, 20, 22, 42, 0, 0, 0, -1)))["packages"]]
-    assert order == ["统一营销流量月包-3GB", "全家享99元套餐20GB流量(可共享)"], order
+    assert order == ["全家享99元套餐20GB流量(可共享)", "统一营销流量月包-3GB"], order
+
+    # 限时等级优先于到期时间：7天包 12-02 到期却排在 12-01 到期的 3GB 月包之前
+    # （11-26→11-27 实测：7天包吃掉 2063MB，月包增量 0，月包还剩 451MB）
+    limited = {"rspBody": {"newPlanRemainQryRes": {"planRemianFlowListRes": {"planRemianFlowRes": [
+        {"flowtype": 0, "planRemianFlowInfoRes": [
+            row("A", "统一营销流量月包-3GB", "2026-11-16 21:20:43", "2026-12-01 00:00:00"),
+            row("B", "5元5G7天包(20261125-20261202)", "2026-11-25 14:34:05", "2026-12-02 00:00:00"),
+        ]}]}}}}
+    order = [p["name"] for p in normalize(
+        limited, now=time.mktime((2026, 11, 27, 11, 14, 0, 0, 0, -1)))["packages"]]
+    assert order == ["5元5G7天包(20261125-20261202)", "统一营销流量月包-3GB"], order
 
     # 日包 planID 每次发奖都复用：同 planID、不同 validDate 必须是两行（曾经合并成 /400MB）
     def grant(valid, total, used):
