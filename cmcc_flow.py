@@ -147,10 +147,12 @@ def _mb(value, unit) -> float:
         return 0.0
 
 
-# 限时类流量（日包/7天包/小时包/周包/闲时包）：移动按"流量等级"扣减，限时类整档高于
+# 限时类流量（日包/7天包/周末包/小时包/周包/闲时包）：移动按"流量等级"扣减，限时类整档高于
 # 常规通用包，等级内才比到期时间。实测 11-26→11-27：12-02 到期的 7天包吃掉 2063MB，
 # 12-01 到期的 3GB 月包增量 0——到期更晚却先扣，就是因为两者不同等级。
-_LIMITED = re.compile(r"日包|天包|小时|周包|闲时|快餐")
+# "周末"也必须算限时：App 余量页里周末包（11-30 到期）排在 7天包（12-02）之前、月包（12-01）
+# 之后的位置，只按到期时间排会把周末包和月包混在一档里。
+_LIMITED = re.compile(r"日包|天包|周末|小时|周包|闲时|快餐")
 
 
 def _deduct_expire(expire: str, now: float) -> str:
@@ -540,6 +542,20 @@ def self_test() -> int:
     order = [p["name"] for p in normalize(
         limited, now=time.mktime((2026, 11, 27, 11, 14, 0, 0, 0, -1)))["packages"]]
     assert order == ["5元5G7天包(20261125-20261202)", "统一营销流量月包-3GB"], order
+
+    # App 余量页实测顺序：周末包(11-30) → 7天包(12-02) → 月包(12-01)。周末包同属限时档，
+    # 档内先到期先用；不把"周末"算进去就会退化成 7天包 → 周末包 → 月包。
+    weekend = {"rspBody": {"newPlanRemainQryRes": {"planRemianFlowListRes": {"planRemianFlowRes": [
+        {"flowtype": 0, "planRemianFlowInfoRes": [
+            row("A", "统一营销流量月包-3GB", "2026-11-16 21:20:43", "2026-12-01 00:00:00"),
+            row("B", "5元5G7天包(20261125-20261202)", "2026-11-25 14:34:05", "2026-12-02 00:00:00"),
+            row("C", "1元10GB周末流量包（全国）(20261128-20261130)", "2026-11-28 00:00:00",
+                "2026-11-30 00:00:00"),
+        ]}]}}}}
+    order = [p["name"] for p in normalize(
+        weekend, now=time.mktime((2026, 11, 29, 19, 54, 0, 0, 0, -1)))["packages"]]
+    assert order == ["1元10GB周末流量包（全国）(20261128-20261130)",
+                     "5元5G7天包(20261125-20261202)", "统一营销流量月包-3GB"], order
 
     # 日包 planID 每次发奖都复用：同 planID、不同 validDate 必须是两行（曾经合并成 /400MB）
     def grant(valid, total, used):
