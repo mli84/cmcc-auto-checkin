@@ -115,7 +115,7 @@ function logLine(text) {
     }
     // 只留最近一段，15 分钟一次也不会把 iCloud 撑大
     if (old.length > 16000) old = old.slice(-12000);
-    fm.writeString(p, `${old}${stampOf(Date.now() / 1000, true)} ${FAMILY} v4 ${text}\n`);
+    fm.writeString(p, `${old}${stampOf(Date.now() / 1000, true)} ${FAMILY} v5 ${text}\n`);
   } catch (e) {}
 }
 
@@ -251,14 +251,17 @@ function header(w, data, ratio, age, size, segs) {
       box.layoutVertically();
       box.spacing = 0;
       box.addSpacer();
-      const pct = box.addText(`${Math.round(Math.min(Math.max(ratio, 0), 1) * 100)}%`);
-      pct.font = Font.boldSystemFont(13);
-      pct.textColor = C.text;
-      pct.centerAlignText();
-      const cap = box.addText("可用");
-      cap.font = Font.systemFont(8);
-      cap.textColor = C.dim;
-      cap.centerAlignText();
+      // 竖排 stack 里的 Text 只占自身内容宽度、按左对齐摆（centerAlignText 管不到这个），
+      // 直接塞进去会贴在环的左侧；每行文字外面套一个左右各有可伸缩 spacer 的横排才会居中。
+      const centerLine = (text, font, textColor) => {
+        const line = box.addStack();
+        line.layoutHorizontally();
+        line.addSpacer();
+        label(line, text, font, textColor);
+        line.addSpacer();
+      };
+      centerLine(`${Math.round(Math.min(Math.max(ratio, 0), 1) * 100)}%`, Font.boldSystemFont(13), C.text);
+      centerLine("可用", Font.systemFont(8), C.dim);
       box.addSpacer();
     } else {
       const img = row.addImage(ring(size, ratio, color));
