@@ -1,6 +1,6 @@
 # 中国移动 App 自动签到与活动自动化
 
-一套基于抓包分析的中国移动 App 活动自动化脚本，覆盖签到领流量/话费、周三充值日拼图、评价有礼、限时秒杀、话费余额查询等日常活动。只需抓包获取一次凭证（jwt 续期失效后，凭证有效期取决于 `app_token`，见「获取凭证」）；支持多账号、消息推送、定时任务。
+一套基于抓包分析的中国移动 App 活动自动化脚本，覆盖签到领流量/话费、周三充值日拼图、评价有礼、限时秒杀、话费余额查询等日常活动。首次抓包获取 `app_token`；会话模板里的 `t`（一键登录票据）约 30 天到期，到期或 App 重新登录后需重抓一次（见「获取凭证」「自动恢复」）；支持多账号、消息推送、定时任务。
 
 ## 功能一览
 
@@ -13,7 +13,7 @@
 | `cmcc_gold.py` | 签到专属AI豆兑换话费券（5元→2元→1.5元→1元 顶格兑） | 每天 1 次 |
 | `cmcc_seckill.py` | 假期限时秒杀（如 5 元话费加赠券） | 仅活动期 |
 | `cmcc_fee.py` | 话费余额查询并推送（会话仅 ~180 秒，须抓完立刻跑，不能进定时任务） | 手动 |
-| `cmcc_flow.py` + `flow.js` | 流量余量 → iPhone 桌面 Widget（每 15 分钟自动刷新，无需再抓包） | Mac 常驻每 15 分钟 |
+| `cmcc_flow.py` + `flow.js` | 流量余量 → iPhone 桌面 Widget（每 15 分钟自动刷新；`t` 有效期内无需再抓包） | Mac 常驻每 15 分钟 |
 | `liaoning/liaoning.py` | [辽宁移动专属活动](docs/liaoning.md)（充值先领券抽奖） | 辽宁号码每天 1 次 |
 
 分省/分活动的详细说明归档在 [docs/](docs/) 目录（如 [辽宁移动活动](docs/liaoning.md)）。
@@ -31,7 +31,7 @@ python3 cmcc_sign.py --dry-run          # 或先只查状态，不做任何操�
 
 运行后按手机尾号生成凭证缓存文件 `.cmcc_jwt_cache_<尾号>.json`；多账号复制多份 config 并用 `--config` 区分。（jwt 已不能单独续期，凭证有效期取决于 `app_token`，见「获取凭证」。）
 
-## 获取凭证（只需一次）
+## 获取凭证
 
 1. 手机装抓包工具（Proxyman / Charles / Stream 等），对 App 开启 HTTPS 抓包；
 2. 打开中国移动 App → 我的 → 签到领流量，进入签到页；
@@ -51,7 +51,7 @@ python3 cmcc_sign.py --dry-run          # 或先只查状态，不做任何操�
 
 `app_token` 绑定 App 原生登录会话，App 内**退出登录、切换账号或重新登录**都会使其立即失效。
 不过其中的 JSESSIONID 会话**闲置约 1~3.5 小时还会被服务端回收**，报「APP登录状态已过期」——
-但这已由 `cmcc_session.py` 自动解决（见下节），**不需要人工重抓，也不需要常驻保活**。
+但这已由 `cmcc_session.py` 自动解决（见下节），**不需要人工重抓，也不需要常驻保活**（例外见下：模板 `t` 到期后必须重抓）。
 凭证属于账号敏感信息，只在本地使用，切勿外传。
 
 ### 自动恢复（`cmcc_session.py`）
@@ -72,25 +72,26 @@ python3 cmcc_sign.py --dry-run          # 或先只查状态，不做任何操�
 - 两次现签至少间隔 10 分钟（`MINT_MIN_INTERVAL`），多脚本同时跑不会抢签；
 - 命中 `233031`/`214100`/`214103`/`213245` 后分别静默 10 分钟/2 小时/24 小时/2 小时（`RISK_SILENCE`），
   期间所有脚本直接跳过登录（Widget 保留上一份数据）——继续重试只会延长封控；
-- `213245`（「该手机号码登录已过期」）不是风控，是 App 的一键登录凭证过期：在 App 内重新登录一次，
-  再删掉 `.cmcc_mint_<尾号>.json` 里的 `blocked_until`/`blocked_code` 后即可恢复；
+- `213245`（「该手机号码登录已过期」）不是风控，是模板里的一键登录票据 `t` 过期（约 30 天）或被 App 重新登录顶掉：
+  此时**只在 App 内重登没用**，必须重抓一次 `uamonekeylogin` 并用 `--har` 导入模板，再清掉
+  `.cmcc_mint_<尾号>.json` 里的 `blocked_until`/`blocked_code` 才能恢复；
 - 一轮脚本里登录一旦判定失败，后续活动不再重复登录；业务接口回 `410000`/`210000`
   （会话回收/顶号）时清缓存，下次再现签。
 
 **已被封控时**：删掉 `.cmcc_mint_<尾号>.json` 不会解封，先在 App 内完成人脸识别/验证，
 并暂停定时任务至少一天，再恢复运行。
 
-**首次只需抓包一次**，用于取出签名模板（`xk` + `cellNum` 等）：
+**抓包用于取出签名模板（`xk` + `cellNum` + `t` 等），但不是一劳永逸**：`t` 是一键登录票据，约 30 天到期，或在 App 内重新登录后即作废，届时需重抓一次：
 
 ```bash
-python3 cmcc_session.py --har ~/Desktop/xxx.har   # 存 profile（一次即可）
+python3 cmcc_session.py --har ~/Desktop/xxx.har   # 存 profile（`t` 到期后需重抓）
 python3 cmcc_session.py --print-template          # 打印模板，供 CI 用
 python3 cmcc_session.py --refresh                 # 手动现签一张（调试用）
 python3 cmcc_session.py --show                    # 查看当前会话剩余有效期
 python3 cmcc_session.py --self-test               # 离线自检（无需抓包）
 ```
 
-抓包要求：Proxyman 过滤 `uamonekeylogin`，App **冷启动**一次即可（先杀掉进程再打开）。
+抓包要求：Proxyman 过滤 `uamonekeylogin`，App **冷启动**一次（先杀掉进程再打开）。若刚在 App 内重新登录，**重登后要立刻重抓**，旧模板里的 `t` 已随重登作废。
 profile 按手机尾号存为 `.cmcc_session_<尾号>.json`（含凭证，已被 `.gitignore` 覆盖）。
 
 **GitHub Actions 用法**：把 `--print-template` 的输出存进 Secret `CMCC_SESSION_TEMPLATE`
@@ -108,8 +109,8 @@ profile 按手机尾号存为 `.cmcc_session_<尾号>.json`（含凭证，已被
 | `x-sign` | `md5(x-token + "_" + x-time + "_" + x-nonce + "_" + 当前JSESSIONID值)` |
 
 要点：网关强校验 `x-qen`/`xs`/`xk`/`cv`（任一错误即 403）；`Cookie` 头必须存在（缺则
-`950102 x-sign错误`），但值随意；明文里的 `xk` 与 `reqBody.cellNum`
-（App 内自研 RSA 生成、无法伪造）必须沿用抓包值。`retCode=233031` 为同号短时间
+`950102 x-sign错误`），但值随意；明文里的 `xk`、`t` 与 `reqBody.cellNum`
+必须沿用抓包值（`xk`/`cellNum` 由 App 内自研 RSA 生成、无法伪造；`t` 是一键登录票据，约 30 天过期）。`retCode=233031` 为同号短时间
 多次现签被限流（约 1 分钟窗口），`214100`/`214103` 为升级后的行为风控（脚本会按
 `RISK_SILENCE` 自动静默）；`client.app.coc.10086.cn` 需
 `OP_LEGACY_SERVER_CONNECT`，只设 `SECLEVEL=1` 会握手失败。
@@ -269,7 +270,7 @@ python3 cmcc_flow.py --install-launchd   # 同步 flow.js + 加载 launchd：每
 ```
 
 数据流：`cmcc_flow.py` 复用 `cmcc_session` 落盘的会话（8 小时窗口，**不需要再抓包**；只有接口回
-`410000` 或真机 App 重新登录把会话顶掉时才清缓存重签，且在**同一轮里立刻重签一次**，Widget 不会白等一个刷新周期）→ 调
+`410000` 或真机 App 重新登录把会话顶掉时才清缓存重签——若重登已使模板 `t` 失效，则需先重抓模板；重签在**同一轮里立刻做一次**，Widget 不会白等一个刷新周期）→ 调
 `clientaccess.10086.cn` 的套餐余量接口 → 归一化成 `~/Library/Mobile Documents/iCloud~dk~simonbs~Scriptable/Documents/flow_<尾号>.json`。
 每轮还会写一份带时间戳的 `flow_<尾号>_<epoch>.json`：同一个文件名反复原地覆盖时，手机上的 iCloud
 副本会卡在 0 字节、`downloadFileFromiCloud` 变成空操作（日志 `raw=0`），而 Mac 侧 bird 其实每轮都上传成功；
@@ -348,8 +349,9 @@ macOS crontab 示例（按需取舍，路径替换为实际目录）：
 
 ## 常见问题
 
-- **什么时候需要重新抓包？** 只在**首次配置**时抓一次（取 `app_token` 与会话模板）。`app_token`
-  的 JSESSIONID 会话闲置被回收时会自动现签新会话恢复（见「自动恢复」），无需重抓；
+- **什么时候需要重新抓包？** 首次配置抓一次（取 `app_token` 与会话模板）。此外模板里的 `t`
+  （一键登录票据）**约 30 天到期**，或在 App 内重新登录后作废，这时必须重抓 `uamonekeylogin`
+  并用 `--har` 重新导入；`app_token` 的 JSESSIONID 会话闲置被回收**不用**重抓，会自动现签恢复（见「自动恢复」）；
 - **推送里"领不到/已发完"是错误吗？** 不是。累计奖励和秒杀券数量有限，被领光属正常，脚本会如实标注；
 - **"今日已签到（服务端幂等）"？** 同一天重复运行脚本安全，不会重复签到或重复领奖；
 - **AI豆任务为什么有一些不完成？** 外部合作区（去快手/淘宝/支付宝等）由合作方记账，需真实进入对方 App，脚本整区跳过；充值、公众号、签到页浏览类需真实行为，失败后快速跳过并如实标注；
