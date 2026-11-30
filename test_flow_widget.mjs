@@ -62,7 +62,8 @@ const stale = JSON.stringify({
 // Remote-only file: download lands a few ms later. Only an awaited download can read it.
 let log = await runWidget({ "/iCloud/flow_9819.json": null }, { freshRaw: fresh });
 assert.match(log, /OK remain=1234 .*raw=\d+ tries=1/, "must render fresh data read after awaited download");
-assert.match(log, /v3/, "log carries script version so the phone's copy is identifiable");
+assert.match(log, /v4/, "log carries script version so the phone's copy is identifiable");
+assert.ok(!/drawTextInRect/.test(src), "ring text must be overlaid with Color.dynamic, not baked into a bitmap (black in dark mode)");
 
 // Mac-side rotation: the canonical file is a wedged 0-byte copy on the phone, but a newer
 // timestamped snapshot is readable. The widget must render the newest snapshot, not the stale one.

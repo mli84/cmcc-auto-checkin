@@ -115,7 +115,7 @@ function logLine(text) {
     }
     // 只留最近一段，15 分钟一次也不会把 iCloud 撑大
     if (old.length > 16000) old = old.slice(-12000);
-    fm.writeString(p, `${old}${stampOf(Date.now() / 1000, true)} ${FAMILY} v3 ${text}\n`);
+    fm.writeString(p, `${old}${stampOf(Date.now() / 1000, true)} ${FAMILY} v4 ${text}\n`);
   } catch (e) {}
 }
 
@@ -169,8 +169,9 @@ function arcPoints(c, r, start, sweep, steps) {
 }
 
 // Path 没有 addArc：整圈用 strokeEllipse，进度弧用 addLines 折线近似。
-// showPct=true（仅中号）时把同一个比例写进圆心，弧长与数字同源，不会各算各的。
-function ring(size, ratio, color, showPct) {
+// 圆心比例不在这里画：DrawContext 出的是位图，只能吃静态色，而小组件进程里
+// Device.isDarkMode 恒为 false，深色模式会画成黑字。文字改由调用方用 Color.dynamic 叠加。
+function ring(size, ratio, color) {
   const dc = new DrawContext();
   dc.size = new Size(size, size);
   dc.opaque = false;
@@ -188,16 +189,6 @@ function ring(size, ratio, color, showPct) {
     dc.setStrokeColor(new Color(color));
     dc.setLineWidth(lw);
     dc.strokePath();
-  }
-  if (showPct) {
-    const c = size / 2;
-    dc.setTextAlignedCenter();
-    dc.setTextColor(new Color(S.text));
-    dc.setFont(Font.boldSystemFont(13));
-    dc.drawTextInRect(`${Math.round(Math.min(Math.max(ratio, 0), 1) * 100)}%`, new Rect(0, c - 17, size, 16));
-    dc.setTextColor(new Color(S.dim));
-    dc.setFont(Font.systemFont(8));
-    dc.drawTextInRect("可用", new Rect(0, c + 1, size, 10));
   }
   return dc.getImage();
 }
@@ -251,8 +242,28 @@ function header(w, data, ratio, age, size, segs) {
   row.layoutHorizontally();
   row.centerAlignContent();
   try {
-    const img = row.addImage(ring(size, ratio, stale ? S.warn : S.ok, !!segs));
-    img.imageSize = new Size(size, size);
+    const color = stale ? S.warn : S.ok;
+    if (segs) {
+      // 圆心比例叠在环图上：文字用 Color.dynamic 才会跟着系统深浅色走
+      const box = row.addStack();
+      box.size = new Size(size, size);
+      box.backgroundImage = ring(size, ratio, color);
+      box.layoutVertically();
+      box.spacing = 0;
+      box.addSpacer();
+      const pct = box.addText(`${Math.round(Math.min(Math.max(ratio, 0), 1) * 100)}%`);
+      pct.font = Font.boldSystemFont(13);
+      pct.textColor = C.text;
+      pct.centerAlignText();
+      const cap = box.addText("可用");
+      cap.font = Font.systemFont(8);
+      cap.textColor = C.dim;
+      cap.centerAlignText();
+      box.addSpacer();
+    } else {
+      const img = row.addImage(ring(size, ratio, color));
+      img.imageSize = new Size(size, size);
+    }
     row.addSpacer(10);
     if (segs) {
       const simg = row.addImage(segmentRing(size, segs));
