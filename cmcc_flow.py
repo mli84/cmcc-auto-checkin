@@ -426,16 +426,18 @@ def run(config_path: str, dry: bool, force: bool) -> int:
     state["fail"] = 0
     snapshot_and_push(snap, state, tail, "" if dry else bark, now)
     snap["error"] = None
-    if recovered:
-        notify(bark, "流量刷新已恢复", f"剩余 {snap['total']['remain_mb']:.0f} MB")
     if dry:
         print(json.dumps(snap, ensure_ascii=False, indent=1))
         return 0
+    # 先去重记账再写 iCloud：写文件失败（如 iCloud 文件被占用的 EDEADLK）时，下次运行
+    # 仍能从 state 读到已推送记录，不会把同一流量包的用尽通知重发一遍。
+    save_state(tail, state)
+    if recovered:
+        notify(bark, "流量刷新已恢复", f"剩余 {snap['total']['remain_mb']:.0f} MB")
     snap_path = snapshot_path(tail, now)
     write_json(snap_path, snap)
     write_json(ICLOUD / f"flow_{tail}.json", snap)
     prune_snapshots(tail, now)
-    save_state(tail, state)
     print(f"OK 剩余 {snap['total']['remain_mb']:.0f} MB / {len(snap['packages'])} 个包 → {snap_path}")
     return 0
 
@@ -476,7 +478,7 @@ def install_launchd(config_path: str) -> int:
 
 
 def self_test() -> int:
-    global _query, ICLOUD, WIDGET_SCRIPT
+    global _query, ICLOUD, WIDGET_SCRIPT, notify
     fixture = Path(__file__).resolve().parent / "fixtures/flow_sample.json"
     snap = normalize(json.loads(fixture.read_text()), now=time.mktime((2026, 11, 20, 22, 42, 0, 0, 0, -1)))
     assert snap["ok"] is True
@@ -568,6 +570,19 @@ def self_test() -> int:
     snapshot_and_push({"total": {"total_mb": 2048.0, "used_mb": 2048.0, "remain_mb": 0.0},
                        "packages": [dict(pkg, remain_mb=0.0)]}, drain, "0000", "", now=1795000900)
     assert drain["drained_last"]["id"] == "X" and drain["drained_last"]["at"] == 1795000900, drain
+
+    sent, saved_notify = [], notify
+    notify = lambda url, title, body: sent.append((title, body))
+    try:
+        today = time.strftime("%Y-%m-%d", time.localtime(1795001800))
+        replay = {"fail": 0, "pushes": {"low": today, "done:X": today},
+                  "daily": [], "packages": [pkg]}
+        snapshot_and_push({"total": {"total_mb": 2048.0, "used_mb": 2048.0, "remain_mb": 0.0},
+                           "packages": [dict(pkg, remain_mb=0.0)]},
+                          replay, "0000", "http://bark", now=1795001800)
+        assert sent == [], "已推送过的用完事件不应重复通知"
+    finally:
+        notify = saved_notify
 
     dead = {"id": "Y", "name": "周包", "total_mb": 1024.0, "remain_mb": 300.0,
             "expire": "2026-11-18 20:00:00"}
