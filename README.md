@@ -332,8 +332,8 @@ tail -20 ~/Library/Mobile\ Documents/iCloud~dk~simonbs~Scriptable/Documents/flow
 macOS crontab 示例（按需取舍，路径替换为实际目录）：
 
 ```bash
-# 每天 8:23 主脚本（签到+领奖+AI豆+拓展+周三充值日），随机延迟半小时内
-23 8 * * * cd /path/to/cmcc-auto-checkin && /usr/bin/python3 cmcc_sign.py --tasks --games --wed --delay 1800 >> sign.log 2>&1
+# 每天 6:00 主脚本（签到+领奖+AI豆+拓展+周三充值日），随机延迟半小时内
+0 6 * * * cd /path/to/cmcc-auto-checkin && /usr/bin/python3 cmcc_sign.py --tasks --games --wed --delay 1800 >> sign.log 2>&1
 
 # 周三 7:55 充值日秒杀（仅活动期需要挂着）
 55 7 * * 3 cd /path/to/cmcc-auto-checkin && /usr/bin/python3 cmcc_wed.py --seckill >> wed_seckill.log 2>&1
