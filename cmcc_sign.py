@@ -172,16 +172,17 @@ def _app_token_login(s: requests.Session, login_url: str, base_body: dict,
         return {}
 
 
-def _mint_fresh_session(cfg: Config) -> str | None:
+def _mint_fresh_session(cfg: Config) -> tuple[str | None, bool]:
     """用 autoLogin 现签一张新会话 cookie（替代已失效的 app_token）。
 
     优先读本地 profile；无 profile 时用 config 里的 session_template（供 CI 用，
-    见 cmcc_session.py --print-template）。缺失或失败返回 None，由调用方决定回退。
+    见 cmcc_session.py --print-template）。返回 (cookie, 是否复用了落盘缓存)，
+    缺失或失败返回 (None, False)，由调用方决定回退。
     """
     try:
         import cmcc_session
     except ImportError:
-        return None
+        return None, False
     profile = None
     try:
         profile = cmcc_session.load_profile(cfg.phone[-4:])
@@ -193,8 +194,10 @@ def _mint_fresh_session(cfg: Config) -> str | None:
                    "xk": cfg.session_template.get("xk", ""), "phone": cfg.phone}
     if not profile:
         log.info("无会话模板（先抓包一次并用 --har 存 profile），无法自动续期")
-        return None
-    return cmcc_session.mint_cookie(profile)
+        return None, False
+    cached = cmcc_session.reusable_cookie(cfg.phone)
+    cookie = cmcc_session.mint_cookie(profile)
+    return cookie, bool(cookie and cached and cookie == cached)
 
 
 def api_headers(referer: str) -> dict:
@@ -317,12 +320,26 @@ def exchange_session(cfg: Config, act_url: str | None = None) -> tuple[requests.
         resp = _app_token_login(s, login_url, base_body, cfg.app_token)
         if resp.get("code") != "SUCCESS":
             # app_token 的会话闲置会被回收；autoLogin 可现签新会话绕过（见 cmcc_session.py）
-            fresh = _mint_fresh_session(cfg)
+            fresh, from_cache = _mint_fresh_session(cfg)
             if fresh:
                 log.info("app_token 会话已过期，用 autoLogin 现签新会话重试")
                 resp = _app_token_login(s, login_url, base_body, fresh)
                 if resp.get("code") == "SUCCESS":
                     cfg.app_token = fresh  # 本轮后续活动直接复用，少打一次失败登录
+                elif from_cache:
+                    # 复用的落盘会话可能已被服务端回收（Widget 的用量查询不续 SSO 会话）。
+                    # 丢弃它并按冷却规则再现签一次；冷却期内会跳过，避免频繁登录。
+                    try:
+                        import cmcc_session
+                        cmcc_session.drop_minted_cookie(cfg.phone, fresh)
+                    except ImportError:
+                        pass
+                    fresh2, _ = _mint_fresh_session(cfg)
+                    if fresh2:
+                        log.info("缓存的现签会话已过期，重新现签后重试")
+                        resp = _app_token_login(s, login_url, base_body, fresh2)
+                        if resp.get("code") == "SUCCESS":
+                            cfg.app_token = fresh2
         if resp.get("code") != "SUCCESS":
             _LOGIN_DEAD = f"{resp.get('code')} {resp.get('msg')}"
             hint = ""

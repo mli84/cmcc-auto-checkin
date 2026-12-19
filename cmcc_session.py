@@ -357,6 +357,17 @@ def mint_blocked_reason(phone: str, now: float | None = None) -> str:
     return ""
 
 
+def drop_minted_cookie(phone: str, cookie: str | None = None) -> None:
+    """丢弃落盘的现签会话，但不计连续失效（保留 ts 冷却，避免立刻补签）。
+
+    cookie 给定时仅当盘中仍是同一张才清，避免误删其他进程（如 Widget）刚现签的新会话。
+    """
+    _MINTED.pop(phone, None)
+    cur = str(_load_mint(phone).get("cookie") or "")
+    if cur and (cookie is None or cur == cookie):
+        _save_mint(phone, cookie="")
+
+
 def invalidate_minted(phone: str) -> None:
     """会话被服务端拒绝时清掉缓存；冷却仍在，避免失败后立刻补签。
 
@@ -651,6 +662,17 @@ def _self_test_throttle() -> None:
         assert mint_blocked_reason(phone, now_real) != ""
         note_session_ok(phone)
         assert int(_load_mint(phone).get("dead_streak") or 0) == 0
+
+        # 丢弃缓存重签：保留 ts 冷却，且只清匹配的 cookie（不误删其他进程刚签的新会话）
+        _MINTED.clear()
+        _save_mint(phone, cookie="JSESSIONID=d", ts=now_real - 30, blocked_until=0,
+                   blocked_code="", dead_streak=0)
+        drop_minted_cookie(phone, "JSESSIONID=other")
+        assert reusable_cookie(phone) == "JSESSIONID=d"
+        drop_minted_cookie(phone, "JSESSIONID=d")
+        assert reusable_cookie(phone) is None
+        assert int(_load_mint(phone).get("dead_streak") or 0) == 0
+        assert "不足" in mint_blocked_reason(phone)
 
         # 磁盘缓存命中时复用起点必须沿用原始 ts，否则窗口会从 now 重新起算
         _MINTED.clear()
